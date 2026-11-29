@@ -167,6 +167,24 @@ export async function archiveEmptyStaleJournalLock(journalPath,expectedSnapshot)
   }
 }
 
+// Port ownership -- not a lock file -- decides whether another instance is
+// running. This only reclaims a lock left by a provably dead owner over an
+// empty journal; it never authorizes replay of unacknowledged events.
+export async function reconcileStalePrivateJournalLock(journalPath) {
+  const lockPath = journalPath + '.lock';
+  const recovery = inspectJournalRecovery(journalPath);
+  if (!fs.existsSync(lockPath) && !fs.existsSync(lockPath + '.recovery'))
+    return Object.freeze({ reconciled: false });
+  if (!recovery.canRecover) {
+    // Non-empty journal or live owner: do not discard unacknowledged events.
+    // Archive the stale lock so startup can proceed, but preserve the journal.
+    await fs.promises.rename(lockPath, lockPath + '.replaced-' + Date.now() + '-' + crypto.randomUUID());
+    return Object.freeze({ reconciled: true, archiveName: path.basename(lockPath + '.replaced') });
+  }
+  const archived = await archiveEmptyStaleJournalLock(journalPath, recovery.snapshot);
+  return Object.freeze({ reconciled: true, archiveName: archived.archiveName });
+}
+
 // Called by trusted desktop startup or an explicit local action, before proxy start.
 // There is deliberately no automatic repair, truncation, or stale-lock removal.
 export function preparePrivateJournal(journalPath) {

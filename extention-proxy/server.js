@@ -23,7 +23,7 @@ import { createDurableIdempotencyLedger } from './durable-idempotency.mjs';
 import { normalizeOpenChatTabs, annotateTabPresence } from './tab-presence.mjs';
 import { createDiagnostics, classifyDiagnosticError } from './diagnostics.mjs';
 import { isSupportedDesktopExtensionAction } from './desktop/extension-actions.mjs';
-import { acquirePrivateJournalLock } from './desktop/coordination-storage.mjs';
+import { acquirePrivateJournalLock, reconcileStalePrivateJournalLock } from './desktop/coordination-storage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -3567,57 +3567,52 @@ export async function startServer() {
       !['127.0.0.1', '::1', 'localhost'].includes(HOST)) {
     throw new Error('Private extension bridge and HTTP-only MCP upstream require loopback bind');
   }
-  if (privateCoordinationRequested && !privateJournal) {
-    privateCoordinationEnabled = true;
-    try {
-      privateJournal = await openPrivateEventJournal();
-      privateDispatchTimer = setInterval(pumpPrivateQueue, 2000);
-      privateDispatchTimer.unref?.();
-    } catch (error) {
-      privateCoordinationEnabled = false;
-      throw error; // No HTTP listener or queue side effects after failed preflight.
-    }
-  }
+  // Port ownership is the single-instance gate. Bind first; EADDRINUSE means
+  // another instance is running regardless of any stale journal lock file.
   return new Promise((resolve, reject) => {
     const onError = async (error) => {
       httpServer.off('listening', onListening);
-      // Both ports are one startup transaction; never leave a local bridge
-      // serving an undiscoverable half-started MCP gateway.
-      if (publicHttpServer?.listening) {
-        await new Promise((done)=>publicHttpServer.close(()=>done()));
+      if (error.code === 'EADDRINUSE') {
+        reject(new Error('Port '+PORT+' is already in use; another instance is running'));
+      } else {
+        reject(error);
       }
-      if (httpServer.listening) {
-        await new Promise((done)=>httpServer.close(()=>done()));
-      }
-      // The journal lock was acquired before listen(). A failed bind must
-      // release it, otherwise the *next* startup reports a misleading stale
-      // owner even though no proxy is running.
-      clearInterval(privateDispatchTimer);
-      privateDispatchTimer = null;
-      clearInterval(sessionHeartbeatTimer);
-      sessionHeartbeatTimer = null;
-      if (privateJournal) {
-        const journal = privateJournal;
-        try {
-          await journal.close();
-          privateJournal = null;
-          privateCoordinationEnabled = false;
-        } catch (closeError) {
-          reject(new AggregateError([error,closeError],
-            'Listener failed and journal lock release needs manual inspection'));
-          return;
-        }
-      }
-      reject(error);
     };
     const onListening = async () => {
       httpServer.off('error', onError);
+      // Port is ours now; reconcile any stale journal lock, then open journal.
+      if (privateCoordinationRequested && !privateJournal) {
+        privateCoordinationEnabled = true;
+        try {
+          const profileDir = process.env.CHAT_ORCH_JOURNAL_DIR ||
+            process.env.CHAT_ORCH_PROFILE_DIR ||
+            process.env.CHAT_ORCH_SETTINGS_DIR;
+          const journalPath = profileDir ? path.join(profileDir,'coordination.events.journal') : null;
+          if (journalPath) {
+            try { await reconcileStalePrivateJournalLock(journalPath); }
+            catch (error) {
+              await new Promise((done)=>httpServer.close(()=>done()));
+              privateCoordinationEnabled = false;
+              reject(error);
+              return;
+            }
+          }
+          privateJournal = await openPrivateEventJournal();
+          privateDispatchTimer = setInterval(pumpPrivateQueue, 2000);
+          privateDispatchTimer.unref?.();
+        } catch (error) {
+          privateCoordinationEnabled = false;
+          reject(error); // No queue side effects after failed preflight.
+          return;
+        }
+      }
+      // One startup transaction: local port is bound, now open the public port.
       if (publicHttpServer) {
         try {
           await new Promise((done,fail)=>{
-            const reject=(error)=>{publicHttpServer.off('listening',accept);fail(error);};
-            const accept=()=>{publicHttpServer.off('error',reject);done();};
-            publicHttpServer.once('error',reject);
+            const rej=(error)=>{publicHttpServer.off('listening',accept);fail(error);};
+            const accept=()=>{publicHttpServer.off('error',rej);done();};
+            publicHttpServer.once('error',rej);
             publicHttpServer.once('listening',accept);
             publicHttpServer.listen(PUBLIC_PORT,HOST);
           });

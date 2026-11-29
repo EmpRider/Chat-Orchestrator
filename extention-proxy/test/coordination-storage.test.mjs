@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { preparePrivateJournal, inspectPrivateJournal, acquirePrivateJournalLock, PRIVATE_JOURNAL_MAX_BYTES } from '../desktop/coordination-storage.mjs';
+import { preparePrivateJournal, inspectPrivateJournal, acquirePrivateJournalLock, reconcileStalePrivateJournalLock, PRIVATE_JOURNAL_MAX_BYTES } from '../desktop/coordination-storage.mjs';
 
 test('lock release checks its own identity and never deletes a replacement owner', async() => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-orch-lock-owner-'));
@@ -116,4 +116,46 @@ test('read-only journal inspector flags unknown owner locks without mutating evi
     assert.throws(() => inspectPrivateJournal(file), /not a regular file/);
     assert.equal(fs.readFileSync(file,'utf8'), before);
   } finally {fs.rmSync(root, {recursive:true,force:true});}
+});
+
+test('reconcileStalePrivateJournalLock returns false when no lock present', async() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-orch-reconcile-nolock-'));
+  const journal = path.join(root,'coordination.events.journal');
+  try {
+    preparePrivateJournal(journal);
+    const result = await reconcileStalePrivateJournalLock(journal);
+    assert.deepEqual(result, { reconciled: false });
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+test('reconcileStalePrivateJournalLock auto-archives empty-journal dead-owner lock', async() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-orch-reconcile-empty-'));
+  const journal = path.join(root,'coordination.events.journal');
+  const lockPath = journal + '.lock';
+  try {
+    preparePrivateJournal(journal);
+    fs.writeFileSync(lockPath, JSON.stringify({version:1,pid:2147483647,
+      hostname:os.hostname(),nonce:'ffffffff-ffff-4fff-8fff-ffffffffffff'}));
+    const result = await reconcileStalePrivateJournalLock(journal);
+    assert.equal(result.reconciled, true);
+    assert.equal(typeof result.archiveName, 'string');
+    assert.equal(fs.existsSync(lockPath), false, 'stale lock should be archived, not left');
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+test('reconcileStalePrivateJournalLock replaces lock for non-empty journal too', async() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-orch-replace-nonempty-'));
+  const journal = path.join(root,'coordination.events.journal');
+  const lockPath = journal + '.lock';
+  try {
+    preparePrivateJournal(journal);
+    fs.appendFileSync(journal, 'some event history');
+    fs.writeFileSync(lockPath, JSON.stringify({version:1,pid:2147483647,
+      hostname:os.hostname(),nonce:'ffffffff-ffff-4fff-8fff-ffffffffffff'}));
+    const result = await reconcileStalePrivateJournalLock(journal);
+    assert.equal(result.reconciled, true);
+    assert.equal(fs.existsSync(lockPath), false, 'lock should be replaced/archived');
+    // Journal data must be preserved, not touched.
+    assert.equal(fs.readFileSync(journal,'utf8'), 'some event history');
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });

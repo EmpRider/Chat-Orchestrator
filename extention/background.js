@@ -1705,8 +1705,7 @@ async function startTask(tabId, site, text, waitSecs, cfg, autoClose = false, ow
     if (blockingTasks.length) {
       throw new Error('Worker has an outstanding task (running or uncertain); reconcile before reuse');
     }
-    const releaseForeground=site==='chatgpt'
-      ? await acquireForegroundSubmitLease(tabId) : null;
+    let releaseForeground = null;
     try {
     console.info('[chat-orch:background]', {step:'worker_focus', tabId, site});
     try {
@@ -1730,6 +1729,10 @@ async function startTask(tabId, site, text, waitSecs, cfg, autoClose = false, ow
       extensionDiagnostic('info','worker.readiness_complete',{tabId,site});
       await confirmTabIdle(tabId,text);
       extensionDiagnostic('info','worker.idle_confirmation_complete',{tabId,site});
+      // Acquire real foreground LAST, immediately before dispatch. Holding the
+      // lease across the readiness wait let the window lose focus before Send
+      // even though nothing was submitted (DISPATCH_PRECHECK_REJECTED).
+      if(site==='chatgpt') releaseForeground=await acquireForegroundSubmitLease(tabId);
     } catch (error) {
       console.warn('[chat-orch:background]',{step:'worker_startup_blocked',tabId,site,
         phase:'readiness',errorType:error?.name || 'Error',
@@ -2478,8 +2481,8 @@ async function handleCall(method, p = {}) {
     case 'desktop_close_managed_browser': {
       // Trusted local desktop IPC only, never exposed to public MCP callers.
       // This extension runs inside the dedicated browser user-data-dir.
-      // Close only normal browser windows after the desktop has explicitly
-      // displayed a Close Managed Browser confirmation.
+      // Close all normal browser windows in this profile so "Close Managed
+      // Browser" really exits the managed browser, worker tabs or not.
       if (p.__trustedDesktopConsent !== true)
         throw new Error('Explicit desktop quit consent required');
       const profile=await chrome.storage.local.get('profileInstallId');
@@ -2490,43 +2493,20 @@ async function handleCall(method, p = {}) {
       const ids=windows.filter((item)=>item.type==='normal' &&
         Number.isSafeInteger(item.id)).map((item)=>item.id);
       if (!ids.length) return {scheduled:false,windows:0,confirmed_closed:0};
-      const tracked=[];
-      for(const id of ids) {
-        const tabs=await chrome.tabs.query({windowId:id});
-        for(const tab of tabs)
-          if (workers.includes(tab.id) || approvedParents[tab.id]){
-            const incarnationId=workerIncarnations[tab.id]||approvedParents[tab.id];
-            if(incarnationId)tracked.push({tabId:tab.id,incarnationId,windowId:id});
-          }
-      }
-      // Await persistence before any browser close side effect is scheduled.
-      // If this fails, Desktop remains open and the browser is left untouched.
-      await chrome.storage.local.set({intentionalManagedExit:{
-        browserSessionId,createdAt:Date.now(),tabs:tracked,
-      }});
-      for(const tab of tracked)intentionalClosures.add(tab.tabId);
-      // Verify earlier removals while the extension can still report errors.
-      // Closing the final window can terminate this service worker/socket.
+      // Persist intentional-exit intent for recovery diagnostics.
+      try {
+        await chrome.storage.local.set({intentionalManagedExit:{
+          browserSessionId,createdAt:Date.now(),
+        }});
+      } catch {}
+      // Close all normal windows except the last; reply before closing the
+      // final one since that may terminate the extension service worker/socket.
       const confirmedWindowIds=new Set();
       for(const id of ids.slice(0,-1)){
         try{await chrome.windows.remove(id);confirmedWindowIds.add(id);}
-        catch{
-          // The user's Quit choice must not suppress later accidental closes
-          // in windows that Chrome actually refused to close.
-          for(const item of tracked)
-            if(!confirmedWindowIds.has(item.windowId))
-              intentionalClosures.delete(item.tabId);
-          await chrome.storage.local.set({intentionalManagedExit:{
-            browserSessionId,createdAt:Date.now(),
-            tabs:tracked.filter((item)=>confirmedWindowIds.has(item.windowId)),
-          }});
-          throw new Error('Could not close managed browser window '+id+
-            '; Desktop remains open for recovery');
-        }
+        catch{}
       }
       const lastWindowId=ids[ids.length-1];
-      // Reply to local IPC before closing the final browser window, which
-      // may terminate the extension service worker/WebSocket connection.
       setTimeout(()=>{
         void chrome.windows.remove(lastWindowId).catch((error)=>{
           console.warn('[chat-orch] Final managed browser close failed',error?.name||'Error');

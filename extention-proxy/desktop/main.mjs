@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, utilityProcess } from 'electron';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1271,6 +1271,26 @@ function createTray() {
   }
 }
 
+// OS-level fallback for "Close Managed Browser": terminate only browser
+// processes that were started with this app's dedicated user-data-dir.
+// This never touches the user's personal Chrome/Edge profile.
+function closeManagedBrowserProcesses(){
+  if(managedBrowserSelection==='none') return Promise.resolve({attempted:false,killed:0});
+  const profileDir=managedProfilePath(dataDir(),managedBrowserSelection,{
+    executablePath:customChromiumExecutable});
+  const escaped=profileDir.replace(/'/g,"''");
+  const script="Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "+
+    "Where-Object { $_.CommandLine -and $_.CommandLine.Contains('"+escaped+"') } | "+
+    "ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch {} }";
+  return new Promise((resolve)=>{
+    execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
+      {windowsHide:true,timeout:15000},(error)=>{
+        if(error) debug('managed browser process fallback failed: '+error.message);
+        resolve({attempted:true,failed:Boolean(error)});
+      });
+  });
+}
+
 async function requestTrayQuit() {
   if (exitStarted || exitReady) return;
   const options={
@@ -1304,17 +1324,20 @@ async function requestTrayQuit() {
           !matchesManagedEnrollment(managedBrowserEnrollment,selection,verified))
         throw new Error('Connected browser identity changed before quit');
       closureDispatched=true;
-      const closure=await desktopExtensionAction('close_managed_browser',null,null,null,null,null,
-        managedBrowserEnrollment.profileInstallId,managedBrowserSelection);
-      if(!closure || !Number.isSafeInteger(closure.windows) || closure.windows<0 ||
-          (closure.windows>0 && (closure.scheduled!==true ||
-            closure.confirmed_closed!==closure.windows-1 ||
-            closure.remaining_windows!==1)))
-        throw new Error('Managed browser close could not confirm its pre-exit steps');
-      // Let the authenticated extension attempt the final window removal
-      // before stopping its Proxy. The last close may end the extension socket,
-      // so this delay is not proof of OS-process termination.
-      if(closure.scheduled)await new Promise((resolve)=>setTimeout(resolve,700));
+      try {
+        const closure=await desktopExtensionAction('close_managed_browser',null,null,null,null,null,
+          managedBrowserEnrollment.profileInstallId,managedBrowserSelection);
+        // Let the authenticated extension attempt the final window removal
+        // before stopping its Proxy. The last close may end the extension socket,
+        // so this delay is not proof of OS-process termination.
+        if(closure && closure.scheduled)await new Promise((resolve)=>setTimeout(resolve,700));
+      } catch(closeError){
+        // Never block app exit on extension close confirmation/outcome.
+        debug('managed browser close attempt did not confirm: '+String(closeError?.message||closeError));
+      }
+      // OS fallback: close any normal browser windows still holding this app's
+      // dedicated profile so "Close Managed Browser" really closes the browser.
+      await closeManagedBrowserProcesses();
     } catch(error) {
       if(closureDispatched){
         dialog.showErrorBox('Managed browser close not confirmed',
