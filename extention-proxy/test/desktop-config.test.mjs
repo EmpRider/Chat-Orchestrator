@@ -1,9 +1,33 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { normalizeNgrokDomain, normalizeNgrokAuthtoken, connectorUrl, ensureDesktopToken, ISOLATED_NGROK_CONFIG } from '../desktop/config.mjs';
+import { normalizeNgrokDomain, normalizeNgrokAuthtoken, connectorUrl, agentConnectorUrl, ISOLATED_NGROK_CONFIG, normalizeProxyPort, normalizeProfileName, PRIVATE_QUEUE_PREFERENCE_SCHEMA, resolvePrivateQueuePreference } from '../desktop/config.mjs';
+
+test('named profiles and per-profile proxy ports validate before filesystem or socket use', () => {
+  assert.equal(normalizeProfileName('default'), 'default');
+  assert.equal(normalizeProfileName(' Work_1 '), 'work_1');
+  for (const value of ['../work', '', '.hidden', 'space name', '/root', 'ümlaut', 'a'.repeat(33)]) {
+    assert.throws(() => normalizeProfileName(value), /Profile must begin/);
+  }
+  for (const value of ['1024', '8787', '65535', ' 8899 ']) {
+    assert.equal(normalizeProxyPort(value), Number(value));
+  }
+  for (const value of ['', '0', '80', '65536', '8888.5', 'NaN', '-8787', undefined]) {
+    assert.throws(() => normalizeProxyPort(value), /port from 1024 to 65535/);
+  }
+});
+
+test('private FIFO is on by default, migrates legacy off once, and respects new opt-out', () => {
+  assert.equal(resolvePrivateQueuePreference(), true);
+  assert.equal(resolvePrivateQueuePreference({}), true);
+  assert.equal(resolvePrivateQueuePreference({privateCoordinationOptIn: false}), true);
+  assert.equal(resolvePrivateQueuePreference({privateCoordinationOptIn: true}), true);
+  assert.equal(resolvePrivateQueuePreference({
+    privateQueuePreferenceSchema: PRIVATE_QUEUE_PREFERENCE_SCHEMA, privateCoordinationOptIn: true,
+  }), true);
+  assert.equal(resolvePrivateQueuePreference({
+    privateQueuePreferenceSchema: PRIVATE_QUEUE_PREFERENCE_SCHEMA, privateCoordinationOptIn: false,
+  }), false);
+});
 
 test('isolated ngrok configuration contains no credentials', () => {
   assert.equal(ISOLATED_NGROK_CONFIG, 'version: 3\nagent: {}\n');
@@ -22,10 +46,21 @@ test('ngrok domain accepts only a clean HTTPS origin', () => {
   }
 });
 
-test('connector URL uses the dedicated domain root MCP path and encodes bridge token', () => {
-  assert.equal(connectorUrl('https://example.ngrok.app', 'a+b &?'),
-    'https://example.ngrok.app/mcp?token=a%2Bb+%26%3F');
-  assert.equal(connectorUrl('', 'secret'), '');
+test('connector URL has no proxy-managed credential and Ngrok auth remains separate', () => {
+  assert.equal(connectorUrl('https://example.ngrok.app'), 'https://example.ngrok.app/mcp');
+  assert.equal(connectorUrl(''), '');
+});
+
+test('dedicated ChatGPT MCP URL includes the 256-bit transport key in the route path',()=>{
+  const key='ac'.repeat(32);
+  assert.equal(agentConnectorUrl('https://example.ngrok.app',key),
+    'https://example.ngrok.app/mcp/agent/'+key);
+  assert.equal(agentConnectorUrl('',key),'');
+  for(const invalid of [undefined,'','short','x'.repeat(64),'ab'.repeat(31),'ab'.repeat(33)])
+    assert.throws(()=>agentConnectorUrl('https://example.ngrok.app',invalid),
+      /256-bit MCP transport key/);
+  assert.throws(()=>agentConnectorUrl('https://example.ngrok.app/path',key),
+    /ngrok hostname|HTTPS origin/);
 });
 
 test('ngrok authtoken input refuses empty, short, and whitespace-containing values', () => {
@@ -33,24 +68,4 @@ test('ngrok authtoken input refuses empty, short, and whitespace-containing valu
   for (const value of ['', 'abc', 'invalid token', 'foo\nbarbazqux']) {
     assert.throws(() => normalizeNgrokAuthtoken(value));
   }
-});
-
-test('desktop token imports existing token once, then stays stable', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'chat-orch-test-'));
-  const legacy = path.join(dir, 'legacy.token');
-  const target = path.join(dir, 'data', 'bridge.token');
-  writeFileSync(legacy, 'legacy-secret\n');
-  assert.equal(ensureDesktopToken(target, legacy), 'legacy-secret');
-  assert.equal(readFileSync(target, 'utf8'), 'legacy-secret');
-  writeFileSync(legacy, 'changed');
-  assert.equal(ensureDesktopToken(target, legacy), 'legacy-secret');
-  assert.equal(existsSync(legacy), true);
-});
-
-test('explicit environment token takes precedence without rewriting stored token', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'chat-orch-env-'));
-  const target = path.join(dir, 'bridge.token');
-  writeFileSync(target, 'stored');
-  assert.equal(ensureDesktopToken(target, undefined, 'override'), 'override');
-  assert.equal(readFileSync(target, 'utf8'), 'stored');
 });

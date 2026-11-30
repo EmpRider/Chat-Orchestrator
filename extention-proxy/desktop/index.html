@@ -6,98 +6,383 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
   <title>Chat Orchestrator</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="redesign.css" />
 </head>
 <body>
-  <main class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark"><img src="assets/app.png" width="42" height="42" alt="" /></div>
-        <div>
-          <div class="eyebrow">LOCAL PROXY / MCP BRIDGE</div>
-          <h1>Chat Orchestrator</h1>
-          <p>One secure bridge. Every conversation.</p>
-        </div>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <div class="app-layout">
+    <aside class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-brand">
+        <div class="sidebar-logo"><img src="assets/app.png" width="36" height="36" alt="" /></div>
+        <div><strong>Orchestrator</strong><span>Desktop control center</span></div>
       </div>
-      <span id="overall" class="pill muted">Starting…</span>
-    </header>
-
-    <section class="status-grid" aria-label="Connection status">
-      <article class="status-card">
-        <div class="card-title"><span class="status-icon"><img src="assets/server.png" alt="" /></span><span>MCP SERVER</span><span class="dot" id="server-dot"></span></div>
-        <strong id="server-state">Starting</strong><small>localhost:8787</small>
-      </article>
-      <article class="status-card">
-        <div class="card-title"><span class="status-icon"><img src="assets/puzzle.png" alt="" /></span><span>EXTENSION</span><span class="dot" id="extension-dot"></span></div>
-        <strong id="extension-state">Disconnected</strong><small>Browser WebSocket</small>
-      </article>
-      <article class="status-card">
-        <div class="card-title"><span class="status-icon"><img src="assets/cloud.png" alt="" /></span><span>NGROK TUNNEL</span><span class="dot" id="ngrok-dot"></span></div>
-        <strong id="ngrok-state">Not configured</strong><small id="ngrok-detail">Dedicated domain</small>
-      </article>
-    </section>
-
-    <div class="workspace-grid">
-      <div class="column-stack">
-        <section class="panel">
-          <div class="section-heading">
-            <h2><img src="assets/key.png" alt="" /> Bridge credentials</h2>
-            <span class="hint">PRIVATE</span>
-          </div>
-          <label for="token-value">Bridge token</label>
-          <div class="input-row">
-            <code id="token-value">••••••••••••••••••••••••••••</code>
-            <button id="toggle-token" class="icon-button" type="button" aria-label="Reveal token" title="Reveal token"><img id="token-visibility-icon" src="assets/visible.png" alt="" /></button>
-            <button id="copy-token" class="icon-button" type="button" aria-label="Copy bridge token" title="Copy bridge token"><img src="assets/copy.png" alt="" /></button>
-          </div>
-          <button id="import-token" type="button" class="link-button"><img src="assets/upload.png" alt="" /> Import existing token</button>
-        </section>
-
-        <section class="panel connector-panel">
-          <div class="section-heading">
-            <h2><img src="assets/link.png" alt="" /> Connector URL</h2>
-            <span class="hint">CHATGPT MCP</span>
-          </div>
-          <div class="input-row">
-            <code id="connector-url">Enter your domain above</code>
-            <button id="copy-url" class="icon-button" type="button" aria-label="Copy connector URL" title="Copy connector URL"><img src="assets/copy.png" alt="" /></button>
-          </div>
-          <p class="help">Share this URL only with your own connector. Its access token stays masked here.</p>
-        </section>
+      <div class="sidebar-label">WORKSPACE</div>
+      <nav class="sidebar-nav" aria-label="Sections">
+        <button class="nav-item active" data-view="overview" aria-current="page" type="button"><img src="assets/server.png" alt="" /><span>Overview</span></button>
+        <button class="nav-item" data-view="connections" type="button"><img src="assets/link.png" alt="" /><span>Browser Setup</span></button>
+        <button class="nav-item" data-view="tunnel" type="button"><img src="assets/network.png" alt="" /><span>Tunnel &amp; URL</span></button>
+        <button class="nav-item" data-view="agents" type="button"><img src="assets/puzzle.png" alt="" /><span>Agents</span></button>
+        <button class="nav-item" data-view="settings" type="button"><img src="assets/key.png" alt="" /><span>Settings</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <span class="sidebar-subtitle">CURRENT PROFILE</span>
+        <strong id="sidebar-profile">Default profile</strong>
+        <span class="sidebar-footnote">Local, profile-specific configuration</span>
       </div>
-
-      <section class="panel ngrok-panel">
-        <div class="section-heading">
-          <h2><img src="assets/network.png" alt="" /> Tunnel settings</h2>
-          <span class="hint">NGROK</span>
+    </aside>
+    <main class="app-shell" id="main-content" tabindex="-1">
+      <header class="topbar">
+        <div class="page-kicker">
+          <span class="eyebrow">CHAT ORCHESTRATOR</span>
+          <h1 id="page-title">Overview</h1>
         </div>
-        <label for="domain">Dedicated HTTPS domain</label>
-        <input id="domain" type="text" spellcheck="false" autocomplete="off" placeholder="your-domain.ngrok-free.dev" />
-        <label for="ngrok-token">Authtoken <span id="ngrok-token-status" class="hint">(required)</span></label>
-        <input id="ngrok-token" type="password" spellcheck="false" autocomplete="new-password" placeholder="Enter your ngrok authtoken" />
-        <p class="help">Credentials are encrypted locally. Leave the token blank to reuse the saved value. Your AgentBridge tunnel is unaffected.</p>
-        <button id="configure-ngrok" type="button" class="primary wide"><img src="assets/checkmark.png" alt="" /> Save &amp; connect</button>
+        <span id="overall" class="pill muted">Checking services</span>
+      </header>
+      <section id="update-notice" class="panel" aria-label="Application update available" hidden>
+        <strong id="update-notice-text">A newer release is available.</strong>
+        <button type="button" class="secondary" data-open-view="settings">Review update</button>
       </section>
+
+      <!-- OVERVIEW -->
+      <section id="view-overview" class="app-view" aria-labelledby="page-title">
+        <div class="dashboard-grid">
+          <div class="status-grid" aria-label="Connection status">
+            <article class="status-card">
+              <div class="card-title"><span class="status-icon"><img src="assets/server.png" alt="" /></span><span>MCP SERVER</span><span class="dot" id="server-dot" role="img" aria-label="MCP server status"></span></div>
+              <strong id="server-state" title="">Starting</strong><small id="proxy-port-label" title="">localhost:8787</small>
+            </article>
+            <article class="status-card">
+              <div class="card-title"><span class="status-icon"><img src="assets/puzzle.png" alt="" /></span><span>EXTENSION</span><span class="dot" id="extension-dot" role="img" aria-label="Extension connection status"></span></div>
+              <strong id="extension-state">Disconnected</strong><small id="extension-detail">WebSocket · Identity unknown · Queue unknown</small>
+            </article>
+            <article class="status-card">
+              <div class="card-title"><span class="status-icon"><img src="assets/cloud.png" alt="" /></span><span>NGROK TUNNEL</span><span class="dot" id="ngrok-dot" role="img" aria-label="Ngrok tunnel status"></span></div>
+              <strong id="ngrok-state">Not configured</strong><small id="ngrok-detail">Dedicated domain</small>
+            </article>
+          </div>
+        </div>
+        <section class="panel" id="journal-recovery-shortcut" hidden aria-label="Journal recovery needed">
+          <h3>Local Proxy needs journal recovery</h3>
+          <p class="help">Agent messages protected from unsafe restart. Review before starting this profile again.</p>
+          <button type="button" class="secondary" data-open-view="connections">Review journal recovery</button>
+        </section>
+        <div class="section-intro"><h2>Get started</h2><span>Use these steps in order</span></div>
+        <div class="quick-grid">
+          <article class="panel quick-card">
+            <div class="quick-card-top"><span class="step-number">01</span><span id="quick-extension-status" class="step-state">Waiting</span></div>
+            <h3>Connect the extension</h3>
+            <p>Copy the local WebSocket URL into your browser extension settings.</p>
+          </article>
+          <article class="panel quick-card">
+            <div class="quick-card-top"><span class="step-number">02</span><span id="quick-connector-status" class="step-state">Waiting</span></div>
+            <h3>Connect ChatGPT</h3>
+            <p>Copy the MCP connector URL after the tunnel is online.</p>
+            <button id="quick-copy-url" type="button" class="secondary">Copy connector URL</button>
+          </article>
+        </div>
+        <div class="help-strip">
+          <img src="assets/checkmark.png" alt="" />
+          <div><strong id="setup-headline">Checking your connection…</strong><p id="setup-guidance">Start with the extension and tunnel connection status above.</p></div>
+          <button type="button" class="text-action" data-open-view="connections">Connection details</button>
+        </div>
+        <section class="panel behavior-panel" aria-label="Window behavior">
+          <div class="behavior-heading"><span class="behavior-icon"><img src="assets/minimize-window.png" alt="" /></span><div><h2>Background operation</h2><p>Keep connections running when this window is closed.</p></div></div>
+          <label class="tray-toggle" for="minimize-to-tray">
+            <input id="minimize-to-tray" type="checkbox" checked />
+            <span>Minimize to system tray when closing</span>
+          </label>
+          <p class="help" id="tray-behavior-note">When disabled, X opens the Exit confirmation. Cancel keeps the Proxy and browser running.</p>
+        </section>
+      </section>
+
+      <!-- CONNECTIONS -->
+      <section id="view-connections" class="app-view" hidden>
+        <div class="view-heading">
+          <span class="eyebrow">STEP 1A / BROWSER SETUP</span>
+          <h2>Browser &amp; extension</h2>
+          <p>Configure the managed browser and extension. Tunnel setup is the next tab.</p>
+        </div>
+
+        <!-- 1. Journal recovery (only when needed) -->
+        <section class="panel" id="journal-recovery-panel" hidden aria-label="Guided private journal recovery">
+          <div class="section-heading"><h2>Journal recovery</h2><span class="hint">ACTION REQUIRED</span></div>
+          <p class="help" id="journal-recovery-explanation" role="status">Checking local journal owner…</p>
+          <ol class="help step-list">
+            <li>Review owner status and journal size. If the owner still runs, close the other Proxy normally; never force-delete its lock.</li>
+            <li>If the journal has events, reconcile unprocessed Child results, Parent notifications and UNCERTAIN deliveries before recovery. The app never guesses delivery outcomes.</li>
+            <li>Only if the owner stopped and the journal is empty: confirm and archive the stale lock, then Start. No messages are replayed.</li>
+          </ol>
+          <div class="input-row">
+            <button id="open-journal-folder" class="secondary" type="button">Open local journal folder</button>
+            <button id="recover-empty-journal-lock" class="secondary" type="button" disabled>Archive verified stale lock</button>
+          </div>
+          <p class="help" id="journal-recovery-feedback" role="status">The original journal and owner lock are preserved until a safe action is confirmed.</p>
+        </section>
+
+        <!-- 2. First-run onboarding (only when incomplete) -->
+        <section class="panel" id="onboarding-panel" aria-label="First-run setup guide">
+          <div class="section-heading"><h2>First-run setup</h2><span class="hint">ONE TIME PER BROWSER</span></div>
+          <ol class="help step-list">
+            <li>Select Edge or Chrome below and choose Save &amp; open browser. Uses a separate persistent profile.</li>
+            <li>In that profile, choose Install extension → Load unpacked → bundled folder. Enter its local URL and profile key.</li>
+            <li>Once Connected, verify the extension belongs to the dedicated browser. Required before closing managed windows.</li>
+            <li>Save the exact ChatGPT MCP connector name for this PC (e.g. PC1). It is included in all Agent instructions.</li>
+          </ol>
+          <div class="input-row">
+            <button id="verify-managed-browser" type="button" class="secondary" disabled>Verify connected browser profile</button>
+            <button id="finish-onboarding" type="button" class="primary" disabled>Finish setup</button>
+          </div>
+          <p id="onboarding-status" class="help" role="status">Choose an installed browser to begin.</p>
+        </section>
+
+        <!-- 3. Browser & extension setup -->
+        <section class="panel" aria-label="One-time browser setup">
+          <div class="section-heading"><h2>Browser &amp; extension</h2><span class="hint">MANAGED PROFILE + MCP CONNECTOR</span></div>
+          <p class="help">A separate persistent profile is used; never your personal browser.</p>
+          <label for="managed-browser">Browser</label>
+          <div class="input-row">
+            <select id="managed-browser">
+              <option value="none">Choose browser</option>
+              <option value="edge">Microsoft Edge</option>
+              <option value="chrome">Google Chrome</option>
+              <option value="chromium">Other Chromium-based browser (Brave, Vivaldi, Opera, etc.)</option>
+            </select>
+            <button id="save-managed-browser" class="secondary" type="button">Save &amp; open browser</button>
+            <button id="open-managed-extensions" class="secondary" type="button">Install extension</button>
+            <button id="copy-extension-path" class="secondary" type="button">Copy extension folder</button>
+            <button id="copy-profile-token" class="secondary" type="button">Copy profile connection key</button>
+            <button id="repair-managed-browser" class="secondary" type="button">Repair / Reverify extension</button>
+          </div>
+          <div id="chromium-executable-row" hidden>
+            <label for="chromium-executable">Installed Chromium-based browser executable (.exe)</label>
+            <div class="input-row">
+              <input id="chromium-executable" type="text" readonly placeholder="Choose the installed browser's .exe file" />
+              <button id="choose-chromium-executable" class="secondary" type="button">Browse executable</button>
+            </div>
+            <p class="help">Trusted Chromium executable. Isolated profile; some forks may lack required extension APIs.</p>
+          </div>
+          <p class="help" id="managed-browser-status" role="status">No managed browser selected.</p>
+          <details class="more">
+            <summary>Install notes</summary>
+            <p>For development/testing, install the bundled extension via Extensions → Developer mode → Load unpacked. Chrome Web Store / Edge Add-ons are the intended consumer paths after publishing; store listings are not yet verified.</p>
+            <p>Extension folder: <code id="unpacked-extension-path">Checking installed resources…</code></p>
+            <p>After installation, paste the profile connection key into the extension popup and Save and reconnect. Only this authenticated profile may control browser tabs; never share the key in ChatGPT or other websites.</p>
+          </details>
+          <label for="connector-name">ChatGPT MCP connector name for this PC</label>
+          <div class="input-row">
+            <input id="connector-name" type="text" maxlength="64" spellcheck="false"
+              autocomplete="off" placeholder="PC1" aria-describedby="connector-name-help" />
+            <button id="save-connector-name" type="button" class="secondary">Save connector name</button>
+          </div>
+          <p class="help" id="connector-name-help">Use the <strong>exact connector name</strong> set in ChatGPT. For two PCs use different names (PC1, PC2). Update here if renamed. Names select tools; they are not credentials.</p>
+          <p id="connector-sync-status" class="help" role="status">Configure a connector name, then reconnect or reload the managed browser extension to verify its routing support.</p>
+        </section>
+
+      </section>
+
+      <!-- TUNNEL & CONNECTOR URL -->
+      <section id="view-tunnel" class="app-view" hidden>
+        <div class="view-heading">
+          <span class="eyebrow">STEP 1B / TUNNEL &amp; CONNECTOR</span>
+          <h2>Tunnel &amp; connector URL</h2>
+          <p>Configure the ngrok tunnel, then copy the MCP connector URL into ChatGPT.</p>
+        </div>
+        <div class="workspace-grid connection-layout">
+          <div class="column-stack">
+            <section class="panel ngrok-panel">
+              <div class="section-heading">
+                <h2><img src="assets/network.png" alt="" /> Tunnel settings</h2>
+                <span class="hint">NGROK</span>
+              </div>
+              <label for="proxy-port">Local proxy port</label>
+              <div class="input-row">
+                <input id="proxy-port" type="number" min="1024" max="65535" step="1" value="8787" inputmode="numeric" aria-describedby="profile-description" />
+                <button id="save-proxy-port" type="button" class="secondary">Save port</button>
+              </div>
+              <p class="help" id="profile-description">Profile: default. Stop the proxy and tunnel before changing port.</p>
+              <p class="help">Extension WebSocket: <code id="extension-local-url">ws://127.0.0.1:8787/bridge</code>. Each profile needs its own extension settings and Ngrok domain.</p>
+              <label for="domain">Dedicated HTTPS domain</label>
+              <input id="domain" type="text" spellcheck="false" autocomplete="off" placeholder="your-domain.ngrok-free.dev" />
+              <label for="ngrok-token">Authtoken <span id="ngrok-token-status" class="hint">(required)</span></label>
+              <input id="ngrok-token" type="password" spellcheck="false" autocomplete="new-password" placeholder="Enter your ngrok authtoken" />
+              <p class="help">Credentials are encrypted locally. Leave the token blank to reuse the saved value. Your AgentBridge tunnel is unaffected.</p>
+              <button id="configure-ngrok" type="button" class="primary wide"><img src="assets/checkmark.png" alt="" /> Save &amp; connect</button>
+            </section>
+          </div>
+          <div class="column-stack">
+            <section class="panel connector-panel">
+              <div class="section-heading">
+                <h2><img src="assets/link.png" alt="" /> Connector URL</h2>
+                <span class="hint">CHATGPT MCP</span>
+              </div>
+              <div class="input-row">
+                <code id="connector-url">Enter your domain above</code>
+                <button id="copy-url" class="icon-button" type="button" aria-label="Copy authenticated connector URL" title="Copy authenticated connector URL"><img src="assets/copy.png" alt="" /></button>
+              </div>
+              <p class="help">For ChatGPT: select <strong>No authentication</strong>, then click Copy Connector URL. The copied HTTPS URL includes a private 256-bit token in the path (<code>/mcp/agent/&lt;token&gt;</code>) as in AgentBridge; the on-screen URL intentionally hides it. Treat the entire copied URL like a password—do not share it, paste it into chats, or publish it. Your tunnel provider may record requested URLs.</p>
+              <details class="more">
+                <summary>Legacy clients</summary>
+                <p>Legacy <code>/mcp</code> still accepts the same key through an <code>Authorization: Bearer</code> header for clients that support custom headers.</p>
+              </details>
+              <button id="copy-public-mcp-token" type="button" class="secondary">Copy MCP transport key (Bearer clients)</button>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- AGENTS -->
+      <section id="view-agents" class="app-view" hidden>
+        <div class="view-heading">
+          <span class="eyebrow">STEP 2 / AGENTS</span>
+          <h2>Agent coordination</h2>
+          <p>Registered agents, queue state and recent activity. Uncertain work stays held for review.</p>
+        </div>
+        <section class="panel agent-graph-panel" aria-label="Agent hierarchy graph">
+          <div class="section-heading"><h2>Agent hierarchy</h2><span class="hint">LIVE · READ-ONLY SNAPSHOT</span></div>
+          <p class="help">Nodes and edges are built only from the proxy's live tab registry and presence observation. No simulated data.</p>
+          <div id="agent-graph" class="agent-graph" role="img" aria-label="Agent hierarchy graph"></div>
+          <div id="agent-graph-legend" class="agent-graph-legend"></div>
+        </section>
+        <details class="panel coordination-panel" id="coordination-panel" open>
+          <summary>Agent coordination <span id="coordination-summary" class="hint">Queue unavailable</span></summary>
+          <div class="coordination-grid">
+            <div><h2>REUSABLE SEATS</h2><div id="agent-seats" class="coordination-scroll">No active seats</div></div>
+            <div><h2>TAB RELATIONSHIPS</h2><p id="tab-presence-summary" class="help">Checking open browser tabs…</p><button id="toggle-tab-history" type="button" class="link-button" hidden>Show saved registrations</button><div id="tab-hierarchy" class="coordination-scroll">No registered tabs</div></div>
+            <div><h2>QUEUED EVENTS</h2><div id="queue-items" class="coordination-scroll">No active queue</div></div>
+            <div><h2>REDACTED TOOLS</h2><div id="tool-call-log" class="coordination-scroll">No activity</div></div>
+          </div>
+          <h3>Completion checks needing your decision</h3>
+          <p class="help">If automatic checks cannot verify a Child response, choose Completed or In Progress. Unknown responses are never silently marked successful.</p>
+          <div id="completion-alerts" class="coordination-scroll">No task currently needs a manual decision</div>
+          <div class="coordination-control"><button id="configure-private-coordination" type="button" class="link-button">Prepare &amp; enable queue on next proxy start</button><span id="private-coordination-state" class="hint">Private coordination is off by default.</span></div>
+          <p id="private-journal-inspection" class="help">Journal owner state unknown until inspected locally.</p>
+          <p class="help">Read-only proxy snapshot. DELIVERED is not PROCESSED; Saga confirmation is separate. UNCERTAIN requires manual reconciliation.</p>
+        </details>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="view-settings" class="app-view" hidden>
+        <div class="view-heading">
+          <span class="eyebrow">YOUR PREFERENCES</span>
+          <h2>Settings</h2>
+          <p>App behavior, extension automation, and advanced tools.</p>
+        </div>
+        <div class="section-intro"><h2>App behavior</h2><span>Windows startup &amp; updates</span></div>
+        <section class="panel" aria-label="Windows startup preference">
+          <label class="tray-toggle" for="auto-start-windows">
+            <input id="auto-start-windows" type="checkbox" />
+            Start Chat Orchestrator automatically when I sign in to Windows
+          </label>
+          <p class="help">Off by default. Available after installing the Windows Setup app. The managed browser uses the same dedicated profile.</p>
+        </section>
+        <section class="panel" aria-label="Application updates">
+          <div class="section-heading"><h2>Application updates</h2><span class="hint">CONSENT REQUIRED</span></div>
+          <p id="update-status" class="help" role="status">Checking published releases…</p>
+          <details class="more">
+            <summary>Update policy</summary>
+            <p>Update Now waits for all Agent work, Parent reviews and queued events to finish before opening the official release page. No installer is automatically downloaded, launched or trusted. Keep the running app open until you intentionally install a verified release.</p>
+          </details>
+          <div class="input-row">
+            <button id="check-updates" type="button" class="secondary">Check for updates</button>
+            <button id="update-now" type="button" class="primary" disabled>Update Now</button>
+            <button id="cancel-update" type="button" class="secondary" disabled>Cancel pending</button>
+          </div>
+        </section>
+        <details class="panel extension-settings-panel" id="extension-settings-panel">
+          <summary>Extension settings &amp; system prompts <span id="extension-settings-sync" class="hint">Profile-scoped · opens on demand</span></summary>
+          <p class="help">Proxy-managed settings synchronize over the local WebSocket when the extension connects. The extension popup configures only the WebSocket URL.</p>
+          <div class="extension-settings-grid">
+            <div class="extension-behavior">
+              <label class="tray-toggle" for="agent-enabled"><input type="checkbox" id="agent-enabled" /> Automation enabled</label>
+              <p class="help">Operating instructions depend on the operation or queue event, never on a development role.</p>
+              <label for="agent-max-workers">Max worker tabs (1–10)</label><input id="agent-max-workers" type="number" min="1" max="10" />
+              <label for="agent-max-tasks">Max tasks per hour (1–500)</label><input id="agent-max-tasks" type="number" min="1" max="500" />
+              <label for="agent-timeout">Task timeout in minutes (1–60)</label><input id="agent-timeout" type="number" min="1" max="60" />
+              <label for="completion-initial">Completion: initial explicit-tool wait (minutes)</label>
+              <input id="completion-initial" type="number" min="1" max="60" />
+              <label for="completion-retries">Completion: UI recheck gaps (minutes, comma separated)</label>
+              <input id="completion-retries" type="text" spellcheck="false" placeholder="5,3,1" />
+              <label for="completion-hydration">Completion: seconds after chat reload</label>
+              <input id="completion-hydration" type="number" min="4" max="15" />
+              <label for="completion-continued">Completion: checks after manual reminder (minutes)</label>
+              <input id="completion-continued" type="number" min="1" max="60" />
+              <p class="help">Explicit complete_task is preferred. Reload-based UI checks are best-effort and can affect ongoing website generation.</p>
+              <p class="help">Worker auto-close is disabled. A parent reviews the result and any fixing tasks, then explicitly closes the worker. Saga IDs are optional references.</p>
+            </div>
+            <div class="extension-prompts">
+              <label for="agent-prompt-module">MCP &amp; Agent Communication Instructions</label>
+              <select id="agent-prompt-module">
+<option value="core">Minimal core</option>
+<option value="task">Task execution</option>
+<option value="workspace">AgentBridge workspace</option>
+<option value="delegation">Worker Tool delegation</option>
+<option value="queue">Queue receive / ACK</option>
+<option value="child_result">Child result</option>
+<option value="status_request">Status request</option>
+<option value="child_tab_lost">Child tab lost / recovery</option>
+<option value="failure">Tool failure / uncertain</option>
+</select>
+              <p class="help">Browser-injected instruction tags are chat content, not privileged system messages.</p>
+              <textarea id="agent-prompt-text" rows="9" spellcheck="false" placeholder="Edit instructions for the selected operation"></textarea>
+              <div class="input-row">
+                <button id="agent-prompt-reset" type="button" class="link-button">Reset selected module</button>
+                <button id="agent-reset-all" type="button" class="secondary">Reset all</button><button id="agent-prompt-preview" type="button" class="secondary">Preview</button>
+              </div>
+            </div>
+          </div>
+          <div class="input-row">
+            <button id="agent-settings-save" type="button" class="primary">Save extension settings</button><pre id="agent-prompt-preview-output" hidden class="hint"></pre>
+            <span id="agent-settings-message" class="hint" role="status" aria-live="polite">Open to load this profile's settings.</span>
+          </div>
+          <details class="extension-admin-actions">
+            <summary>Advanced browser actions</summary>
+            <p class="help">Provide a supported ChatGPT / Claude / Gemini tab ID from list_tabs. For duplicate tab IDs across browsers, add its browser_session_id.</p>
+            <label for="agent-admin-tab">Browser chat tab ID</label><input id="agent-admin-tab" type="number" min="1" placeholder="e.g. 101" />
+            <label for="agent-admin-session">Browser session ID (if tab IDs overlap)</label><input id="agent-admin-session" type="text" placeholder="browser_session_id from list_tabs" />
+            <div class="input-row">
+              <button id="agent-set-orchestrator" type="button" class="secondary">Set legacy orchestrator</button>
+              <button id="agent-diagnose-tab" type="button" class="secondary">Diagnose tab</button>
+              <button id="agent-inspect-root" type="button" class="secondary">Inspect root recovery</button>
+              <button id="agent-confirm-root" type="button" class="secondary" disabled>Confirm safe root recovery</button>
+              <button id="agent-close-legacy" type="button" class="secondary">Close idle legacy workers</button>
+            </div>
+            <pre id="agent-admin-output" class="coordination-scroll" hidden></pre>
+          </details>
+        </details>
+      </section>
+
+      <footer class="bottom-bar">
+        <div class="footer-left">
+          <span id="message" role="status" aria-live="polite">Ready to configure.</span>
+          <a class="credits" href="https://icons8.com/" target="_blank" rel="noopener noreferrer">Icons by Icons8</a>
+        </div>
+        <div class="actions">
+          <button id="stop" type="button" class="secondary"><img src="assets/shutdown.png" alt="" /> Stop</button>
+          <button id="start" type="button" class="primary"><img src="assets/play.png" alt="" /> Start proxy</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <section id="closure-overlay" class="closure-overlay" role="dialog"
+    aria-modal="true" aria-labelledby="closure-heading" hidden>
+    <div class="closure-dialog">
+      <span class="eyebrow">AGENT RECOVERY · USER DECISION REQUIRED</span>
+      <h2 id="closure-heading">A managed Agent tab closed</h2>
+      <p id="closure-identity"></p>
+      <p id="closure-url" class="help"></p>
+      <p id="closure-warning" class="help"></p>
+      <div id="closure-descendants" class="coordination-scroll"></div>
+      <p id="closure-countdown" role="status" aria-live="polite"></p>
+      <p id="closure-backlog" class="help"></p>
+      <div class="input-row">
+        <button id="closure-accident" class="primary" type="button" disabled>Accident</button>
+        <button id="closure-yes" class="secondary" type="button" disabled>Yes — close descendants</button>
+        <button id="closure-cancel" class="secondary" type="button" disabled>Cancel — leave tabs unmanaged</button>
+      </div>
+      <p id="closure-error" class="help" role="alert"></p>
     </div>
-
-    <section class="panel behavior-panel" aria-label="Window behavior">
-      <div class="behavior-heading"><span class="behavior-icon"><img src="assets/minimize-window.png" alt="" /></span><div><h2>Background operation</h2><p>Keep your connections running when this window is closed.</p></div></div>
-      <label class="tray-toggle" for="minimize-to-tray">
-        <input id="minimize-to-tray" type="checkbox" checked />
-        <span>Minimize to system tray when closing</span>
-      </label>
-    </section>
-
-    <footer class="bottom-bar">
-      <div class="footer-left">
-        <span id="message" role="status" aria-live="polite">Ready to configure.</span>
-        <a class="credits" href="https://icons8.com/" target="_blank" rel="noopener noreferrer">Icons by Icons8</a>
-      </div>
-      <div class="actions">
-        <button id="stop" type="button" class="secondary"><img src="assets/shutdown.png" alt="" /> Stop</button>
-        <button id="start" type="button" class="primary"><img src="assets/play.png" alt="" /> Start proxy</button>
-      </div>
-    </footer>
-  </main>
+  </section>
   <script src="renderer.js"></script>
+  <script src="navigation.js"></script>
 </body>
 </html>

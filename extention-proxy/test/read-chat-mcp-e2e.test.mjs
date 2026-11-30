@@ -3,12 +3,14 @@
 // The site APIs are fixture stubs; no private browser conversations are accessed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import WebSocket from 'ws';
+import { randomUUID, createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -16,6 +18,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readExtension = (name) => readFileSync(path.join(ROOT, '..', 'extention', name), 'utf8');
 const PORT = 8829;
 const TOKEN = 'e2e-fixture-token';
+const EXTENSION_TOKEN = 'fixture-extension-only-' + 'a'.repeat(40);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cases = [
   { tabId: 110, site: 'chatgpt', hostname: 'chatgpt.com', url: 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc' },
@@ -86,7 +89,17 @@ function createContent(siteInfo, apiFailures, domFallback) {
     location: { hostname: siteInfo.hostname, href: siteInfo.url },
     document: {
       title: 'Fixture tab',
-      querySelectorAll: () => domFallback.has(siteInfo.tabId) ? fakeDomNodes : [],
+      querySelectorAll: (selector) => {
+        if(!domFallback.has(siteInfo.tabId))return [];
+        // This fixture models the LEGACY li[data-message-role] DOM. Only
+        // return fake nodes for those selectors; the modern user-bubble and
+        // assistant-response selectors belong to a separate captured-HTML
+        // regression fixture and are intentionally absent here.
+        if(siteInfo.site==='chatgpt' &&
+            selector.includes('[data-user-message-bubble="true"]') &&
+            selector.includes('[data-response-body]'))return [];
+        return fakeDomNodes;
+      },
     },
     chrome: { runtime: { onMessage: {
       addListener: (callback) => { onMessage = callback; },
@@ -102,49 +115,67 @@ function createContent(siteInfo, apiFailures, domFallback) {
 }
 
 test('MCP read_chat options survive HTTP, WebSocket, background and content scripts', { timeout: 30000 }, async () => {
+  const profile = mkdtempSync(path.join(tmpdir(),'chat-orch-read-e2e-'));
   const server = spawn(process.execPath, ['server.js'], {
-    cwd: ROOT, env: { ...process.env, PORT: String(PORT), BRIDGE_TOKEN: TOKEN },
+    cwd: ROOT, env: { ...process.env, PORT: String(PORT), BRIDGE_TOKEN: TOKEN,
+      EXTENSION_BRIDGE_TOKEN: EXTENSION_TOKEN,CHAT_ORCH_PROFILE_DIR:profile,
+      CHAT_ORCH_PRIVATE_COORDINATION:'0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let client;
   const apiFailures = new Set();
   const domFallback = new Set();
   try {
+    const extensionBrowserSession='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const tabReceivers = new Map(cases.map((site) => [site.tabId, createContent(site, apiFailures, domFallback)]));
     const tabById = new Map(cases.map((site) => [site.tabId, { id: site.tabId, url: site.url }]));
+    const sessionStore={workers:[],workerOwners:{},
+      browserSessionId:extensionBrowserSession,proxySessionId:null};
+    const localStore={};
     const chrome = {
       storage: {
         local: { get: async () => ({
-          enabled: true, token: TOKEN, serverUrl: `ws://localhost:${PORT}/bridge`,
-          orchestratorTabId: cases[0].tabId,
-        }) },
-        session: { get: async () => ({}) },
+          enabled: true, token: EXTENSION_TOKEN, serverUrl: `ws://localhost:${PORT}/bridge`,
+          orchestratorTabId: cases[0].tabId,...localStore,
+        }), set: async(data)=>Object.assign(localStore,data) },
+        session: { get: async () => ({...sessionStore}),
+          set: async (next) => Object.assign(sessionStore,next),
+          remove:async(keys)=>{for(const key of keys)delete sessionStore[key];} },
         onChanged: { addListener() {} },
       },
       tabs: {
         get: async (tabId) => tabById.get(tabId) || null,
-        query: async () => [...tabById.values()],
+        query: async () => [...tabById.values()].map((tab)=>({...tab,status:'complete'})),
         sendMessage: async (tabId, msg) => {
           assert.ok(tabReceivers.has(tabId));
           return tabReceivers.get(tabId)(msg);
         },
         onRemoved: { addListener() {} },
+        onUpdated: { addListener() {} },
       },
       runtime: {
+        id:'read-chat-e2e-extension',
         onInstalled: { addListener() {} }, onStartup: { addListener() {} },
         onMessage: { addListener() {} },
+        getContexts: async()=>[{contextType:'OFFSCREEN_DOCUMENT',documentUrl:'chrome-extension://read-chat-e2e/offscreen.html'}],
       },
       alarms: { onAlarm: { addListener() {} }, create() {} },
     };
     const bg = createContext({
-      chrome, WebSocket, URL, crypto, console,
-      setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; },
+      chrome, WebSocket, URL, crypto, TextEncoder, console,extensionBrowserSession, getContexts:async()=>[],
+      setTimeout,
       clearTimeout,
-      setInterval: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return t; },
+      setInterval,
       clearInterval,
     });
+    runInContext('browserSessionId=extensionBrowserSession',
+      Object.assign(bg,{extensionBrowserSession}));
     runInContext(readExtension('background.js'), bg);
-    await sleep(1200);
+    const registrationDeadline=Date.now()+8000;
+    while(runInContext('proxySessionId',bg)!==null &&
+        runInContext('wsState',bg)!=='connected' && Date.now()<registrationDeadline) await sleep(25);
+    while(runInContext('wsState',bg)!=='connected' && Date.now()<registrationDeadline) await sleep(25);
+    assert.equal(runInContext('wsState',bg),'connected','extension must finish proxy-session handshake');
     client = new Client({ name: 'read-chat-e2e', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(
       new URL(`http://localhost:${PORT}/mcp?token=${TOKEN}`),
@@ -155,9 +186,40 @@ test('MCP read_chat options survive HTTP, WebSocket, background and content scri
     assert.ok(schema?.include_attachments, 'MCP schema exposes include_attachments');
     assert.ok(schema?.last_n, 'MCP schema exposes last_n');
 
+    const credentials=new Map();
+    for (const {tabId,site} of cases) {
+      const live=await runInContext(`inspectChatTab(${tabId})`,bg);
+      runInContext(`approvedParents[${tabId}]=managerIncarnations[${tabId}]`,bg);
+      const sock=runInContext('ws',bg);
+      const request_id=randomUUID();
+      const code=randomUUID();
+      const ack=new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('Pairing ACK timed out')),5000);
+        const receive=(raw)=>{
+          const m=JSON.parse(raw.toString());
+          if(m.type==='pairing_offer_ack' && m.request_id===request_id){
+            clearTimeout(timeout);sock.off('message',receive);
+            if(m.ok)resolve();else reject(Error(m.error));
+          }
+        };
+        sock.on('message',receive);
+      });
+      sock.send(JSON.stringify({type:'pairing_offer',request_id,code,tab_id:tabId,
+        incarnation_id:live.incarnation_id,route_hash:live.route_hash}));
+      await ack;
+      const paired=await client.callTool({name:'pair_conversation',arguments:{
+        code,idempotency_key:randomUUID()}});
+      assert.equal(paired.isError,undefined,`Expected approved ${site} test Parent pairing`);
+      credentials.set(tabId,JSON.parse(paired.content[0].text).agent_credential);
+    }
+
     const callRead = async (args) => {
-      const reply = await client.callTool({ name: 'read_chat', arguments: args });
-      assert.equal(reply.isError, undefined, 'bridge call itself should succeed');
+      const target=args.tab_id ?? cases[0].tabId;
+      const reply = await client.callTool({ name: 'read_chat',
+        arguments: {caller_tab_id:target,browser_session_id:extensionBrowserSession,
+          agent_credential:credentials.get(target),
+          idempotency_key:randomUUID(),...args} });
+      assert.equal(reply.isError, undefined, 'bridge call itself should succeed: '+JSON.stringify(reply.content));
       return JSON.parse(reply.content[0].text);
     };
 
@@ -205,11 +267,17 @@ test('MCP read_chat options survive HTTP, WebSocket, background and content scri
       { tab_id: cases[0].tabId, include_reasoning: 'yes' },
       { tab_id: cases[0].tabId, include_attachments: 'no' },
     ]) {
-      const response = await client.callTool({ name: 'read_chat', arguments: invalid });
+      const response = await client.callTool({ name: 'read_chat',
+        arguments: {caller_tab_id:invalid.tab_id ?? cases[0].tabId,
+          browser_session_id:extensionBrowserSession,
+          agent_credential:credentials.get(cases[0].tabId),
+          idempotency_key:randomUUID(),...invalid} });
       assert.equal(response.isError, true, 'invalid MCP options must be rejected');
     }
   } finally {
     if (client) await client.close().catch(() => {});
     server.kill();
+    try { rmSync(profile,{recursive:true,force:true}); }
+    catch (error) { console.warn('Isolated read-chat profile cleanup deferred:',error.message); }
   }
 });
