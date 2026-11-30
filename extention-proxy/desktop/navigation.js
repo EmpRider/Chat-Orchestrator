@@ -2,9 +2,10 @@
 (() => {
   const titles = Object.freeze({
     overview: 'Overview',
-    connections: 'Connections',
-    agents: 'Agents & queue',
-    settings: 'Preferences',
+    connections: 'Browser Setup',
+    tunnel: 'Tunnel & URL',
+    agents: 'Agents',
+    settings: 'Settings',
   });
   const byId = (id) => document.getElementById(id);
   const navItems = [...document.querySelectorAll('[data-view]')];
@@ -24,6 +25,11 @@
       else button.removeAttribute('aria-current');
     }
     document.querySelector('.app-shell').scrollTop = 0;
+    const view = byId('view-' + name);
+    if (view) {
+      view.setAttribute('tabindex', '-1');
+      try { view.focus({ preventScroll: true }); } catch (_) {}
+    }
   }
 
   for (const button of navItems) {

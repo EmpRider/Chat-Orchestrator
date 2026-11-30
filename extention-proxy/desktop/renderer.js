@@ -154,6 +154,103 @@ function render(state) {
   else if (state.routeVerified && !wasVerified) notify('Ngrok tunnel verified. Copy the connector URL into ChatGPT.');
 }
 
+// Graph view state (preserved across re-renders).
+const graphView = { scale: 1, tx: 0, ty: 0, user: false, fitted: false };
+function applyGraphView(svg) {
+  svg.style.transform = `translate(${graphView.tx}px, ${graphView.ty}px) scale(${graphView.scale})`;
+  svg.style.transformOrigin = '0 0';
+}
+function fitGraphView(graph, svg, W, H) {
+  const rect = graph.getBoundingClientRect ? graph.getBoundingClientRect() : { width: 720, height: 420 };
+  const gw = rect.width || 720, gh = rect.height || 420;
+  const s = Math.min(gw / W, gh / H, 1) * 0.95;
+  graphView.scale = Math.max(0.2, s);
+  graphView.tx = (gw - W * graphView.scale) / 2;
+  graphView.ty = (gh - H * graphView.scale) / 2;
+  graphView.user = false;
+  graphView.fitted = true;
+}
+// Only one agent menu may exist at a time; opening a new one closes the old.
+let closeAgentMenu = null;
+let openAgentMenu = (entry, anchor) => {
+  if (closeAgentMenu) closeAgentMenu();
+  const menu = document.createElement('div');
+  menu.id = 'agent-node-menu';
+  menu.className = 'agent-node-menu';
+  closeAgentMenu = () => { menu.remove(); closeAgentMenu = null; };
+  const removeMenu = () => { menu.remove(); closeAgentMenu = null; };
+  const taskId = entry.taskId || entry.task_id;
+  const canRetry = Boolean(taskId && entry.notificationPending === true);
+  const isClosed = entry.presence === 'not_open';
+  const isMismatch = entry.presence === 'site_mismatch';
+  const items = [
+    ['Focus Tab', async () => {
+      try {
+        const r = await window.bridge.focusTab(entry.tabId, entry.browserSessionId);
+        notify(r?.focused ? `Tab ${entry.tabId} focused` : (r?.reason || 'Tab not focused'));
+      } catch (e) { notify(e?.message || String(e), true); }
+    }, isClosed || isMismatch ? 'Tab is not currently open' : ''],
+    [canRetry ? 'Retry Parent Notification' : 'Parent notification delivered', async () => {
+      if (!taskId) { notify('No task ID available for this agent', true); return; }
+      try {
+        const r = await window.bridge.retryParentNotification(taskId, entry.browserSessionId);
+        notify(r?.message || (r?.delivered ? 'Notification delivered' : 'Retry finished'));
+      } catch (e) { notify(e?.message || String(e), true); }
+    }, !taskId ? 'No task ID available' : canRetry ? '' : 'Already delivered; no duplicate sent'],
+    ['Copy Tab ID', async () => {
+      try { await navigator.clipboard?.writeText(String(entry.tabId)); notify(`Copied tab ID ${entry.tabId}`); }
+      catch (e) { notify('Clipboard unavailable', true); }
+    }, ''],
+    ['Copy Task ID', async () => {
+      if (!taskId) { notify('No task ID available', true); return; }
+      try { await navigator.clipboard?.writeText(String(taskId)); notify('Copied task ID'); }
+      catch (e) { notify('Clipboard unavailable', true); }
+    }, !taskId ? 'No task ID available' : ''],
+    ['View Details', () => { showAgentDetails(entry); }, ''],
+  ];
+  for (const [label, fn, disabledReason] of items) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'agent-node-menu-item'; b.textContent = label;
+    if (disabledReason) { b.disabled = true; b.title = disabledReason; }
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); removeMenu(); fn(); });
+    menu.append(b);
+  }
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = (r.right + 6) + 'px';
+  menu.style.top = r.top + 'px';
+  const close = (ev) => { if (!menu.contains(ev.target)) { removeMenu(); document.removeEventListener('click', close); } };
+  setTimeout(() => document.addEventListener('click', close), 0);
+};
+function showAgentDetails(entry) {
+  let panel = document.getElementById('agent-details-panel');
+  if (!panel) {
+    panel = document.createElement('aside');
+    panel.id = 'agent-details-panel';
+    panel.className = 'agent-details-panel';
+    document.body.append(panel);
+  }
+  panel.textContent = '';
+  const title = document.createElement('h3');
+  title.textContent = `Tab ${entry.tabId} · ${entry.site}`;
+  panel.append(title);
+  const rows = [
+    ['Role', entry.parentTabId == null ? 'Parent' : 'Child'],
+    ['Tab ID', entry.tabId],
+    ['Parent tab ID', entry.parentTabId],
+    ['Root tab ID', entry.rootTabId],
+    ['Registration', entry.registered ? 'registered' : 'unregistered'],
+    ['Presence', entry.presence],
+    ['Phase', entry.phase || 'unknown'],
+    ['Browser session', entry.browserSessionId || 'unknown'],
+  ];
+  for (const [k, v] of rows) {
+    const line = document.createElement('div');
+    line.className = 'agent-detail-row';
+    line.textContent = `${k}: ${v ?? 'unavailable'}`;
+    panel.append(line);
+  }
+}
 function renderCoordinationSnapshot(snapshot) {
   lastCoordinationSnapshot = snapshot;
   const alerts=$('completion-alerts');
@@ -164,6 +261,8 @@ function renderCoordinationSnapshot(snapshot) {
   const hierarchy = $('tab-hierarchy');
   const queue = $('queue-items');
   const tools = $('tool-call-log');
+  const graph = $('agent-graph');
+  const legend = $('agent-graph-legend');
   if (!summary || !seats || !hierarchy || !queue || !tools) return;
   if (!snapshot) {
     if(alerts)alerts.textContent='Proxy disconnected; pending task statuses unknown';
@@ -210,6 +309,194 @@ function renderCoordinationSnapshot(snapshot) {
       ? 'Hide saved history'
       : `Show saved history (${staleRecords.length})`;
   }
+  // Build the agent hierarchy graph from real snapshot data only.
+  // Guard for test DOMs (jsdom) that lack SVG support.
+  if (graph && typeof document.createElementNS === 'function') {
+    graph.textContent = '';
+    const childrenOf = new Map();
+    for (const entry of displayed) {
+      if (entry.parentTabId != null) {
+        if (!childrenOf.has(entry.parentTabId)) childrenOf.set(entry.parentTabId, []);
+        childrenOf.get(entry.parentTabId).push(entry);
+      }
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'agent-graph-svg');
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    const W = 720, H = 420;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const NODE_W = 150, NODE_H = 46, H_GAP = 48, V_GAP = 96;
+    const pos = new Map();
+    const subtreeWidth = (entry) => {
+      const kids = childrenOf.get(entry.tabId) || [];
+      if (!kids.length) return NODE_W;
+      const sum = kids.reduce((s, k) => s + subtreeWidth(k) + H_GAP, 0) - H_GAP;
+      return Math.max(NODE_W, sum);
+    };
+    const layout = (entry, x0, y) => {
+      const kids = childrenOf.get(entry.tabId) || [];
+      if (!kids.length) {
+        pos.set(entry.tabId, { x: x0 + NODE_W / 2, y });
+        return;
+      }
+      let cursor = x0;
+      for (const kid of kids) {
+        const w = subtreeWidth(kid);
+        layout(kid, cursor, y + V_GAP);
+        cursor += w + H_GAP;
+      }
+      const first = pos.get(kids[0].tabId).x;
+      const last = pos.get(kids[kids.length - 1].tabId).x;
+      pos.set(entry.tabId, { x: (first + last) / 2, y });
+    };
+    let xCursor = 0;
+    for (const r of displayed.filter(e => e.parentTabId == null)) {
+      const w = subtreeWidth(r);
+      layout(r, xCursor, 50);
+      xCursor += w + H_GAP * 2;
+    }
+    // edges layer first
+    const edgeLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    edgeLayer.setAttribute('class', 'agent-edge-layer');
+    svg.appendChild(edgeLayer);
+    for (const entry of displayed) {
+      if (entry.parentTabId != null && pos.has(entry.parentTabId)) {
+        const a = pos.get(entry.parentTabId), b = pos.get(entry.tabId);
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', a.x); line.setAttribute('y1', a.y + NODE_H / 2);
+        line.setAttribute('x2', b.x); line.setAttribute('y2', b.y - NODE_H / 2);
+        line.setAttribute('class', 'agent-edge');
+        edgeLayer.appendChild(line);
+      }
+    }
+    // nodes layer
+    const nodeLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    nodeLayer.setAttribute('class', 'agent-node-layer');
+    svg.appendChild(nodeLayer);
+    for (const entry of displayed) {
+      const p = pos.get(entry.tabId);
+      if (!p) continue;
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('class', 'agent-node' +
+        (entry.presence === 'open_unverified' ? ' open' :
+         entry.presence === 'site_mismatch' ? ' mismatch' :
+         entry.presence === 'not_open' ? ' closed' : ' unknown'));
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', p.x - NODE_W / 2); rect.setAttribute('y', p.y - NODE_H / 2);
+      rect.setAttribute('width', NODE_W); rect.setAttribute('height', NODE_H);
+      rect.setAttribute('rx', 8);
+      g.appendChild(rect);
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      text.setAttribute('x', p.x); text.setAttribute('y', p.y + 4);
+      text.setAttribute('text-anchor', 'middle');
+      text.setAttribute('class', 'agent-node-label');
+      text.textContent = `Tab ${entry.tabId}`;
+      g.appendChild(text);
+      const sub = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      sub.setAttribute('x', p.x); sub.setAttribute('y', p.y + NODE_H / 2 + 14);
+      sub.setAttribute('text-anchor', 'middle');
+      sub.setAttribute('class', 'agent-node-sub');
+      sub.textContent = `${entry.site} · ${entry.phase || 'unknown'}`;
+      g.appendChild(sub);
+      g.setAttribute('title', `Tab ${entry.tabId} · ${entry.site} · ${entry.phase || 'unknown'} · ${entry.presence}`);
+      // Contextual action button per node.
+      const fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+      fo.setAttribute('x', p.x + NODE_W / 2 - 26);
+      fo.setAttribute('y', p.y - NODE_H / 2 + 4);
+      fo.setAttribute('width', 22);
+      fo.setAttribute('height', 22);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agent-node-action';
+      btn.textContent = '⋯';
+      btn.addEventListener('click', (ev) => { ev.stopPropagation(); openAgentMenu(entry, btn); });
+      fo.appendChild(btn);
+      g.appendChild(fo);
+      nodeLayer.appendChild(g);
+    }
+    if (displayed.length === 0) {
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.setAttribute('x', W / 2); t.setAttribute('y', H / 2);
+      t.setAttribute('text-anchor', 'middle'); t.setAttribute('class', 'agent-node-sub');
+      t.textContent = observed
+        ? (openTabs.length ? `${openTabs.length} chat tab(s) open, but none matches a saved registration` : 'No saved registrations currently open')
+        : 'No saved tab relationships';
+      svg.appendChild(t);
+    }
+      // Persisted view state: auto-fit once, then preserve user zoom/pan across renders.
+    if (!graphView.fitted) { fitGraphView(graph, svg, W, H); graphView.fitted = true; }
+    applyGraphView(svg);
+    // Toolbar controls (HTML, outside SVG so they stay usable at any zoom).
+    const toolbar = document.createElement('div');
+    toolbar.className = 'agent-graph-toolbar';
+    const makeBtn = (label, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'agent-graph-btn'; b.textContent = label;
+      b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+      return b;
+    };
+    toolbar.append(
+      makeBtn('+', () => { graphView.scale = Math.min(4, graphView.scale * 1.2); graphView.user = true; applyGraphView(svg); }),
+      makeBtn('−', () => { graphView.scale = Math.max(0.2, graphView.scale / 1.2); graphView.user = true; applyGraphView(svg); }),
+      makeBtn('Fit', () => { fitGraphView(graph, svg, W, H); graphView.user = false; applyGraphView(svg); }),
+      makeBtn('Reset', () => { graphView.scale = 1; graphView.tx = 0; graphView.ty = 0; graphView.user = true; applyGraphView(svg); }),
+      makeBtn('Refresh', () => { if (lastCoordinationSnapshot) renderCoordinationSnapshot(lastCoordinationSnapshot); }),
+    );
+    graph.append(toolbar);
+    if (typeof graph.append === 'function') graph.append(svg); else graph.textContent = '[graph]';
+    // Pan via drag on empty canvas; zoom around pointer.
+    let dragging = false, lastX = 0, lastY = 0;
+    svg.addEventListener('mousedown', (e) => {
+      if (e.target && e.target.tagName && e.target.tagName.toLowerCase() === 'button') return;
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+      svg.style.cursor = 'grabbing';
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      graphView.tx += (e.clientX - lastX) / graphView.scale;
+      graphView.ty += (e.clientY - lastY) / graphView.scale;
+      lastX = e.clientX; lastY = e.clientY;
+      graphView.user = true;
+      applyGraphView(svg);
+    });
+    window.addEventListener('mouseup', () => { if (dragging) { dragging = false; svg.style.cursor = 'grab'; } });
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const newScale = Math.min(4, Math.max(0.2, graphView.scale * factor));
+      const ratio = newScale / graphView.scale;
+      graphView.tx = mx / newScale - (mx / graphView.scale - graphView.tx);
+      graphView.ty = my / newScale - (my / graphView.scale - graphView.ty);
+      graphView.scale = newScale;
+      graphView.user = true;
+      applyGraphView(svg);
+    }, { passive: false });
+    svg.style.cursor = 'grab';
+    // Resize relayout.
+    if (typeof ResizeObserver !== 'undefined' && !graph._ro) {
+      graph._ro = new ResizeObserver(() => { if (!graphView.user) fitGraphView(graph, svg, W, H); applyGraphView(svg); });
+      graph._ro.observe(graph);
+    }
+  }
+  if (legend && typeof legend.appendChild === 'function') {
+    legend.textContent = '';
+    const items = [
+      ['open', 'Open ID (identity unverified)'],
+      ['closed', 'Not currently open'],
+      ['mismatch', 'Site changed / possible tab reuse'],
+      ['unknown', 'Presence unknown'],
+    ];
+    for (const [cls, label] of items) {
+      const span = document.createElement('span');
+      span.className = 'legend-item ' + cls;
+      span.textContent = label;
+      if (typeof legend.append === 'function') legend.append(span);
+    }
+  }
+
   rows(hierarchy, displayed, (entry) => {
     const relation = entry.parentTabId == null
       ? `Root tab ${entry.tabId} · ${entry.site}`
@@ -693,7 +980,7 @@ function renderAgentClosureDialog() {
   const entry=pending[0];
   if(!entry) {overlay.hidden=true;return;}
   overlay.hidden=false;
-  if(!closureFirstShown.has(entry.id))closureFirstShown.set(entry.id,Date.now());
+  if(!closureFirstShown.has(entry.id)){closureFirstShown.set(entry.id,Date.now());if(typeof setTimeout==='function')setTimeout(()=>{$('closure-accident')?.focus();},0);}
   $('closure-heading').textContent=entry.kind==='parent'
     ? 'An approved Parent Agent tab closed'
     : 'A managed Child Agent tab closed';

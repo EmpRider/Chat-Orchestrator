@@ -2448,6 +2448,46 @@ async function handleCall(method, p = {}) {
             task.owner?.startsWith('credential:') && task.journalReceipt!==true,
           next_receipt_check_at:task.journalRetryAt||null}));
     }
+    case 'desktop_focus_tab': {
+      if (p.__trustedDesktopConsent !== true || !Number.isSafeInteger(p.tab_id) || p.tab_id <= 0)
+        throw new Error('Trusted desktop consent and a valid tab ID are required');
+      const tab = await chrome.tabs.get(p.tab_id).catch(() => null);
+      if (!tab) throw new Error('Tab is not currently open');
+      await chrome.tabs.update(p.tab_id, { active: true });
+      if (Number.isSafeInteger(tab.windowId))
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      const changed = await chrome.tabs.get(p.tab_id);
+      if (changed?.active !== true) throw new Error('Tab could not be activated');
+      return { focused: true, tab_id: p.tab_id, already_active: tab.active === true };
+    }
+    case 'desktop_retry_parent_notification': {
+      if (p.__trustedDesktopConsent !== true || !/^[0-9a-f-]{36}$/i.test(p.decision_id || ''))
+        throw new Error('Trusted desktop consent and a valid task ID are required');
+      const task = tasks[p.decision_id];
+      if (!task) throw new Error('Task not found');
+      if (!['done', 'failed'].includes(task.status))
+        throw new Error('Task is not completed; cannot retry notification');
+      if (task.journalReceipt === true)
+        return { delivered: true, already_delivered: true, task_id: task.id,
+          message: 'Notification already delivered; no duplicate sent' };
+      if (!task.owner?.startsWith('credential:'))
+        throw new Error('Parent unavailable: task has no registered parent');
+      try {
+        await submitPrivateWorkerReceipt(task);
+        if (task.journalReceipt === true)
+          return { delivered: true, already_delivered: false, task_id: task.id,
+            message: 'Notification successfully delivered' };
+        task.journalReceiptUncertain = true;
+        await saveState();
+        return { delivered: false, queued: true, task_id: task.id,
+          message: 'Notification queued for retry' };
+      } catch (e) {
+        task.journalReceiptUncertain = true;
+        await saveState();
+        return { delivered: false, task_id: task.id,
+          message: 'Recovery failed: ' + (e?.message || String(e)) };
+      }
+    }
     case 'desktop_set_manual_completion': {
       if(p.__trustedDesktopConsent!==true ||
           !/^[0-9a-f-]{36}$/i.test(p.task_id||'') ||

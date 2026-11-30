@@ -14,7 +14,7 @@ test('redesigned navigation keeps each trusted desktop control and one page per 
   const css = desktop('redesign.css');
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
   assert.equal(ids.length, new Set(ids).size, 'duplicate control IDs are forbidden');
-  for (const page of ['overview', 'connections', 'agents', 'settings']) {
+  for (const page of ['overview', 'connections', 'tunnel', 'agents', 'settings']) {
     assert.match(html, new RegExp('id="view-' + page + '"'));
     assert.match(html, new RegExp('data-view="' + page + '"'));
   }

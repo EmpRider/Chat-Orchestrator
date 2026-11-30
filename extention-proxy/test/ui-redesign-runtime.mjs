@@ -100,12 +100,13 @@ try {
       ' otherHidden: [...document.querySelectorAll(".app-view")].filter(x => x !== view).every(x => x.hidden),' +
       ' navCount: document.querySelectorAll(".nav-item").length,' +
       ' overflow: document.documentElement.scrollWidth - innerWidth,' +
-      ' contentOverflow: shell.scrollWidth - shell.clientWidth}; })()';
+      ' contentOverflow: shell.scrollWidth - shell.clientWidth,' +
+      ' wide: [...shell.querySelectorAll("*")].filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>e.id||e.tagName+"."+e.className.split(" ")[0]).slice(0,8)}; })()';
     const result = await evaluate(expression);
     assert.equal(result.visible, true, name + ' hidden');
     assert.equal(result.controlVisible, true, id + ' invisible');
     assert.equal(result.otherHidden, true, 'other views visible');
-    assert.equal(result.navCount, 4);
+    assert.equal(result.navCount, 5);
     assert.ok(result.overflow <= 1, name + ' body overflow: ' + result.overflow);
     assert.ok(result.contentOverflow <= 2, name + ' content overflow: ' + result.contentOverflow);
     return { name, ...result };
@@ -144,9 +145,10 @@ try {
   results.push(await check('overview', 'quick-copy-url'));
   await screenshot('overview');
   for (const [name, control] of [
-    ['connections', 'copy-url'],
+    ['connections', 'verify-managed-browser'],
+    ['tunnel', 'copy-url'],
     ['agents', 'agent-seats'],
-    ['settings', 'minimize-to-tray'],
+    ['settings', 'auto-start-windows'],
   ]) {
     await evaluate('document.querySelector(' +
       JSON.stringify('[data-view="' + name + '"]') + ').click()');

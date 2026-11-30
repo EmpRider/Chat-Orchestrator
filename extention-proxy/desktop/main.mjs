@@ -1001,6 +1001,15 @@ function registerActions() {
     requireTrustedWindow(event);
     return desktopExtensionAction('focus_queue_manager',tabId,null,browserSessionId);
   });
+  ipcMain.handle('bridge:focusTab',(event,tabId,browserSessionId)=>{
+    requireTrustedWindow(event);
+    return desktopExtensionAction('focus_tab',tabId,null,browserSessionId);
+  });
+  ipcMain.handle('bridge:retryParentNotification',(event,taskId,browserSessionId)=>{
+    requireTrustedWindow(event);
+    return desktopExtensionAction('retry_parent_notification',null,null,browserSessionId,
+      taskId,'retry');
+  });
   ipcMain.handle('bridge:copyExtensionPath',(event)=>{
     requireTrustedWindow(event);
     const extensionPath=unpackedExtensionDir();

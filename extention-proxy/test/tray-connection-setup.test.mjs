@@ -24,7 +24,7 @@ test('D-062 unverified tray exit provides direct navigation to Connection Setup,
 
 test('D-062 tray repair event opens Connections from any previous desktop view',()=>{
   const script=readFileSync(path.join(desktop,'navigation.js'),'utf8');
-  const allViews=['overview','connections','agents','settings'];
+  const allViews=['overview','connections','tunnel','agents','settings'];
   const nodes=new Map();
   const element=(id)=>{
     if(!nodes.has(id)){
@@ -67,7 +67,7 @@ test('D-062 tray repair event opens Connections from any previous desktop view',
   assert.equal(typeof repairAction,'function','navigation must subscribe to the trusted repair event');
   repairAction();
   assert.equal(element('view-connections').hidden,false);
-  assert.equal(element('page-title').textContent,'Connections');
+  assert.equal(element('page-title').textContent,'Browser Setup');
   for(const view of allViews.filter((x)=>x!=='connections'))
     assert.equal(element('view-'+view).hidden,true);
   assert.equal(element('app-shell').scrollTop,0);

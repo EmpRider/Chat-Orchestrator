@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('bridge', Object.freeze({
     ipcRenderer.invoke('bridge:recoverQueueBatch',tabId,browserSessionId,batchId,action,reason),
   focusQueueManager:(tabId,browserSessionId)=>
     ipcRenderer.invoke('bridge:focusQueueManager',tabId,browserSessionId),
+  focusTab:(tabId,browserSessionId)=>
+    ipcRenderer.invoke('bridge:focusTab',tabId,browserSessionId),
+  retryParentNotification:(taskId,browserSessionId)=>
+    ipcRenderer.invoke('bridge:retryParentNotification',taskId,browserSessionId),
   configureManagedBrowser:(browser,executablePath)=>
     ipcRenderer.invoke('bridge:configureManagedBrowser',browser,executablePath),
   chooseChromiumExecutable:()=>ipcRenderer.invoke('bridge:chooseChromiumExecutable'),
